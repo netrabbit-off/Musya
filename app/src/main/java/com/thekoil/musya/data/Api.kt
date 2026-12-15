@@ -37,4 +37,7 @@ interface MusyaApi {
 
     @POST("v1/me/tracks/{id}/playback-events")
     suspend fun playbackEvent(@Path("id") trackId: String, @Body body: PlaybackEventRequest)
+
+    @GET("v1/tracks/{id}/similar")
+    suspend fun similarTracks(@Path("id") trackId: String): List<Track>
 }

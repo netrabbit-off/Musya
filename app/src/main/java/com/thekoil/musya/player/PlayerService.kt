@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.thekoil.musya.MainActivity
@@ -28,9 +29,14 @@ class PlayerService : MediaSessionService() {
             .build()
 
         val sessionActivity = PendingIntent.getActivity(
-            this, 0,
+            this,
+            0,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this).build()
         )
 
         mediaSession = MediaSession.Builder(this, player)
@@ -45,8 +51,8 @@ class PlayerService : MediaSessionService() {
         mediaSession?.run {
             player.release()
             release()
-            mediaSession = null
         }
+        mediaSession = null
         super.onDestroy()
     }
 }
