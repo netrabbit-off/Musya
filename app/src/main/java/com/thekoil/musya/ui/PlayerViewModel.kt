@@ -39,7 +39,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
-    private var mutatingQueue = false
 
     private val _playlists = MutableStateFlow<List<Playlist>>(emptyList())
     val playlists: StateFlow<List<Playlist>> = _playlists.asStateFlow()
@@ -106,13 +105,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private val _similarError = MutableStateFlow<String?>(null)
     val similarError: StateFlow<String?> = _similarError.asStateFlow()
 
-    private var exhausted = false
-    private var loadingNext = false
-    private var progressJob: kotlinx.coroutines.Job? = null
-
-    private var pendingQueue: Triple<List<Track>, Int, Boolean>? = null
-    private var restorePosition: Long = -1L
-
+    // поиск
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -127,41 +120,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private var searchJob: kotlinx.coroutines.Job? = null
 
+    private var exhausted = false
+    private var loadingNext = false
+    private var progressJob: kotlinx.coroutines.Job? = null
+
+    private var pendingQueue: Triple<List<Track>, Int, Boolean>? = null
+    private var restorePosition: Long = -1L
+    private var mutatingQueue = false
+
     init {
         restoreState()
         connectToService()
         loadPlaylists()
         startProgressTicker()
-    }
-
-    fun setSearchQuery(query: String) {
-        _searchQuery.value = query
-        searchJob?.cancel()
-
-        if (query.isBlank()) {
-            _searchResults.value = emptyList()
-            _searchError.value = null
-            _searchLoading.value = false
-            return
-        }
-
-        searchJob = viewModelScope.launch {
-            delay(300) // debounce
-            _searchLoading.value = true
-            _searchError.value = null
-            runCatching { api.searchTracks(query.trim()) }
-                .onSuccess { _searchResults.value = it }
-                .onFailure { _searchError.value = it.message ?: "Ошибка поиска" }
-            _searchLoading.value = false
-        }
-    }
-
-    fun clearSearch() {
-        searchJob?.cancel()
-        _searchQuery.value = ""
-        _searchResults.value = emptyList()
-        _searchError.value = null
-        _searchLoading.value = false
     }
 
     // ------------------------------------------------------------
@@ -186,7 +157,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val type = object : TypeToken<List<Track>>() {}.type
         val restoredQueue: List<Track> = runCatching {
             gson.fromJson<List<Track>>(queueJson, type)
-        }.getOrDefault(emptyList())
+        }.getOrNull() ?: emptyList()
 
         if (restoredQueue.isEmpty()) return
 
@@ -212,7 +183,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         if (playlistJson != null) {
             _playlistTracks.value = runCatching {
                 gson.fromJson<List<Track>>(playlistJson, type)
-            }.getOrDefault(emptyList())
+            }.getOrNull() ?: emptyList()
         }
 
         val fbJson = prefs.getString("feedback", null)
@@ -220,7 +191,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val fbType = object : TypeToken<Map<String, String>>() {}.type
             _feedback.value = runCatching {
                 gson.fromJson<Map<String, String>>(fbJson, fbType)
-            }.getOrDefault(emptyMap())
+            }.getOrNull() ?: emptyMap()
         }
 
         restorePosition = prefs.getLong("positionMs", 0L)
@@ -305,7 +276,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     if (d > 0 && d != C_TIME_UNSET) {
                         _durationMs.value = d
                     }
-                    // периодически сохраняем позицию
                     prefs.edit().putLong("positionMs", _positionMs.value).apply()
                 }
                 delay(1000)
@@ -344,11 +314,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun playlistSortKey(id: String): Int {
         return when {
-            id == "replay-mix" -> 0
-            id == "discover-mix" -> 1
+            id == "liked" -> 0
+            id == "replay-mix" -> 1
+            id == "discover-mix" -> 2
             else -> {
                 val digits = id.filter { it.isDigit() }
-                if (digits.isNotEmpty()) digits.toIntOrNull()?.plus(2) ?: Int.MAX_VALUE
+                if (digits.isNotEmpty()) digits.toIntOrNull()?.plus(3) ?: Int.MAX_VALUE
                 else Int.MAX_VALUE
             }
         }
@@ -547,7 +518,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         saveState()
     }
 
-    // Полностью пересобирает _queue из MediaController по фактическому порядку
     private fun syncQueueFromController() {
         val c = controller ?: return
         val count = c.mediaItemCount
@@ -559,10 +529,10 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val t = _queue.value.firstOrNull { it.id == id }
                 ?: _playlistTracks.value.firstOrNull { it.id == id }
                 ?: _searchResults.value.firstOrNull { it.id == id }
+                ?: _similar.value.firstOrNull { it.id == id }
                 ?: _preloadedTracks.value.values.firstOrNull { list ->
                     list.firstOrNull { it.id == id } != null
                 }?.firstOrNull { it.id == id }
-                ?: _similar.value.firstOrNull { it.id == id }
             if (t != null) items.add(t)
         }
 
@@ -696,7 +666,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             _currentTrack.value?.let { sendPlaybackEvent(it.id, "pause", c.currentPosition) }
         } else {
             if (c.mediaItemCount == 0 && _queue.value.isNotEmpty()) {
-                // восстановили состояние, но в контроллере пусто — загружаем
                 applyQueueToController(_queue.value, _currentIndex.value.coerceAtLeast(0), autoPlay = true)
             } else {
                 if (restorePosition > 0) {
@@ -771,6 +740,40 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------
+    // ПОИСК
+    // ------------------------------------------------------------
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+        searchJob?.cancel()
+
+        if (query.isBlank()) {
+            _searchResults.value = emptyList()
+            _searchError.value = null
+            _searchLoading.value = false
+            return
+        }
+
+        searchJob = viewModelScope.launch {
+            delay(300)
+            _searchLoading.value = true
+            _searchError.value = null
+            runCatching { api.searchTracks(query.trim()) }
+                .onSuccess { _searchResults.value = it }
+                .onFailure { _searchError.value = it.message ?: "Ошибка поиска" }
+            _searchLoading.value = false
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _searchQuery.value = ""
+        _searchResults.value = emptyList()
+        _searchError.value = null
+        _searchLoading.value = false
+    }
+
     fun openFullPlayer() { _showFullPlayer.value = true }
     fun closeFullPlayer() { _showFullPlayer.value = false }
 
@@ -790,6 +793,7 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         progressJob?.cancel()
+        searchJob?.cancel()
         saveState()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controller = null
