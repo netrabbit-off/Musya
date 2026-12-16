@@ -510,6 +510,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val insertIdx = (_currentIndex.value + 1).coerceIn(0, updated.size)
             updated.add(insertIdx, track)
             _queue.value = updated
+            if (updated.size == 1) {
+                _currentTrack.value = track
+                _currentIndex.value = 0
+            }
+            pendingQueue = Triple(updated, _currentIndex.value.coerceAtLeast(0), false)
             saveState()
             return
         }
@@ -522,18 +527,15 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         try {
             when {
                 existingIdx == currentIdx || existingIdx == currentIdx + 1 -> {
-                    // Текущий или уже следующий — дублируем сразу после текущего
                     val insertAt = (currentIdx + 1).coerceIn(0, c.mediaItemCount)
                     c.addMediaItem(insertAt, track.toMediaItem())
                 }
                 existingIdx >= 0 -> {
-                    // Трек из другого места — перемещаем сразу после текущего
                     c.removeMediaItem(existingIdx)
                     val insertAt = (c.currentMediaItemIndex + 1).coerceIn(0, c.mediaItemCount)
                     c.addMediaItem(insertAt, track.toMediaItem())
                 }
                 else -> {
-                    // Трека нет в очереди — добавляем
                     val insertAt = (c.currentMediaItemIndex + 1).coerceIn(0, c.mediaItemCount)
                     c.addMediaItem(insertAt, track.toMediaItem())
                 }
@@ -556,9 +558,11 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             val id = c.getMediaItemAt(i).mediaId
             val t = _queue.value.firstOrNull { it.id == id }
                 ?: _playlistTracks.value.firstOrNull { it.id == id }
+                ?: _searchResults.value.firstOrNull { it.id == id }
                 ?: _preloadedTracks.value.values.firstOrNull { list ->
                     list.firstOrNull { it.id == id } != null
                 }?.firstOrNull { it.id == id }
+                ?: _similar.value.firstOrNull { it.id == id }
             if (t != null) items.add(t)
         }
 

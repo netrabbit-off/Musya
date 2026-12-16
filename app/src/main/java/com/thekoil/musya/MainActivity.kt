@@ -123,9 +123,13 @@ fun MainScreen(vm: PlayerViewModel) {
             vm = vm,
             onBack = { showSearch = false },
             onTrackClick = { track ->
-                vm.playSingleTrack(track)
+                vm.playSimilarAsQueue(track)
                 showSearch = false
-            }
+            },
+            onTrackLongClick = { track -> vm.playTrackNext(track) },
+            onLike = { track -> vm.setFeedback(track.id, "like") },
+            onDislike = { track -> vm.setFeedback(track.id, "dislike") },
+            feedback = feedback
         )
         return
     }
@@ -253,12 +257,18 @@ fun MainScreen(vm: PlayerViewModel) {
 fun SearchScreen(
     vm: PlayerViewModel,
     onBack: () -> Unit,
-    onTrackClick: (Track) -> Unit
+    onTrackClick: (Track) -> Unit,
+    onTrackLongClick: (Track) -> Unit,
+    onLike: (Track) -> Unit,
+    onDislike: (Track) -> Unit,
+    feedback: Map<String, String>
 ) {
     val query by vm.searchQuery.collectAsState()
     val results by vm.searchResults.collectAsState()
     val loading by vm.searchLoading.collectAsState()
     val error by vm.searchError.collectAsState()
+
+    var bottomSheetTrack by remember { mutableStateOf<Track?>(null) }
 
     Column(
         Modifier
@@ -323,12 +333,37 @@ fun SearchScreen(
             else -> {
                 LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
                     itemsIndexed(results, key = { idx, t -> "search_${idx}_${t.id}" }) { _, t ->
-                        TrackRow(t, false) { onTrackClick(t) }
+                        TrackRow(
+                            track = t,
+                            isCurrent = false,
+                            onLongClick = { bottomSheetTrack = t },
+                            onClick = { onTrackClick(t) }
+                        )
                         HorizontalDivider(color = Color(0xFF222224))
                     }
                 }
             }
         }
+    }
+
+    bottomSheetTrack?.let { track ->
+        TrackActionSheet(
+            track = track,
+            fb = feedback[track.id] ?: "none",
+            onDismiss = { bottomSheetTrack = null },
+            onLike = {
+                onLike(track)
+                bottomSheetTrack = null
+            },
+            onDislike = {
+                onDislike(track)
+                bottomSheetTrack = null
+            },
+            onPlayNext = {
+                onTrackLongClick(track)
+                bottomSheetTrack = null
+            }
+        )
     }
 }
 
