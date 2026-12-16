@@ -97,6 +97,7 @@ fun MusyaRoot(vm: PlayerViewModel) {
 fun MainScreen(vm: PlayerViewModel) {
     var selectedTab by remember { mutableStateOf(0) }
     var showAllMixes by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
 
     val playlists by vm.playlists.collectAsState()
     val covers by vm.playlistCovers.collectAsState()
@@ -112,8 +113,21 @@ fun MainScreen(vm: PlayerViewModel) {
     val durationMs by vm.durationMs.collectAsState()
     val feedback by vm.feedback.collectAsState()
 
-    BackHandler(enabled = showAllMixes) {
-        showAllMixes = false
+    BackHandler(enabled = showAllMixes || showSearch) {
+        if (showSearch) showSearch = false
+        else showAllMixes = false
+    }
+
+    if (showSearch) {
+        SearchScreen(
+            vm = vm,
+            onBack = { showSearch = false },
+            onTrackClick = { track ->
+                vm.playSingleTrack(track)
+                showSearch = false
+            }
+        )
+        return
     }
 
     if (showAllMixes) {
@@ -156,6 +170,7 @@ fun MainScreen(vm: PlayerViewModel) {
                         if (tab != selectedTab) {
                             vm.closePlaylist()
                             showAllMixes = false
+                            showSearch = false
                         }
                         selectedTab = tab
                     }
@@ -193,6 +208,7 @@ fun MainScreen(vm: PlayerViewModel) {
                         error = error,
                         onPlaylistClick = { pl -> vm.openPlaylist(pl.id, pl.title, autoPlay = false) },
                         onOpenAllMixes = { showAllMixes = true },
+                        onOpenSearch = { showSearch = true },
                         onPlayFromReplay = { track -> vm.playSimilarAsQueue(track) },
                         onTrackLongClick = { track -> vm.playTrackNext(track) },
                         onLike = { track -> vm.setFeedback(track.id, "like") },
@@ -229,6 +245,94 @@ fun MainScreen(vm: PlayerViewModel) {
 }
 
 // ------------------------------------------------------------
+// SEARCH
+// ------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SearchScreen(
+    vm: PlayerViewModel,
+    onBack: () -> Unit,
+    onTrackClick: (Track) -> Unit
+) {
+    val query by vm.searchQuery.collectAsState()
+    val results by vm.searchResults.collectAsState()
+    val loading by vm.searchLoading.collectAsState()
+    val error by vm.searchError.collectAsState()
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(BgBlack)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = {
+                vm.clearSearch()
+                onBack()
+            }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Color.White)
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { vm.setSearchQuery(it) },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("Поиск треков, артистов, альбомов", color = TextMuted) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = AccentRed,
+                    unfocusedBorderColor = Color(0xFF333336),
+                    cursorColor = AccentRed
+                )
+            )
+        }
+
+        when {
+            loading && results.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = AccentRed)
+                }
+            }
+            error != null -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(error ?: "", color = Color.Red)
+                        Spacer(Modifier.height(8.dp))
+                        Button(onClick = { vm.setSearchQuery(query) }) {
+                            Text("Повторить")
+                        }
+                    }
+                }
+            }
+            query.isBlank() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Введите запрос", color = TextMuted)
+                }
+            }
+            results.isEmpty() -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("Ничего не найдено", color = TextMuted)
+                }
+            }
+            else -> {
+                LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                    itemsIndexed(results, key = { idx, t -> "search_${idx}_${t.id}" }) { _, t ->
+                        TrackRow(t, false) { onTrackClick(t) }
+                        HorizontalDivider(color = Color(0xFF222224))
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------
 // HOME
 // ------------------------------------------------------------
 
@@ -240,6 +344,7 @@ fun HomeTab(
     error: String?,
     onPlaylistClick: (Playlist) -> Unit,
     onOpenAllMixes: () -> Unit,
+    onOpenSearch: () -> Unit,
     onPlayFromReplay: (Track) -> Unit,
     onTrackLongClick: (Track) -> Unit,
     onLike: (Track) -> Unit,
@@ -265,8 +370,10 @@ fun HomeTab(
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.weight(1f))
-                Icon(Icons.Default.Search, null, tint = Color.White)
-                Spacer(Modifier.width(14.dp))
+                IconButton(onClick = onOpenSearch) {
+                    Icon(Icons.Default.Search, null, tint = Color.White)
+                }
+                Spacer(Modifier.width(6.dp))
                 Box(
                     Modifier.size(32.dp).clip(CircleShape).background(Color(0xFF145A3E)),
                     contentAlignment = Alignment.Center
@@ -801,20 +908,36 @@ fun PlaylistActionSheet(
             ) {
                 Button(
                     onClick = onPlay,
-                    modifier = Modifier.weight(1f).height(52.dp),
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color.White)
                 ) {
-                    Icon(Icons.Default.PlayArrow, null, tint = Color.Black)
+                    Icon(Icons.Default.PlayArrow, null, tint = Color.Black, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("ВКЛЮЧИТЬ", color = Color.Black, fontWeight = FontWeight.Bold)
+                    Text(
+                        "ВКЛЮЧИТЬ",
+                        color = Color.Black,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 OutlinedButton(
                     onClick = onShuffle,
-                    modifier = Modifier.weight(1f).height(52.dp)
+                    modifier = Modifier.weight(1f).height(48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
-                    Icon(Icons.Default.Shuffle, null, tint = Color.White)
+                    Icon(Icons.Default.Shuffle, null, tint = Color.White, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("ПЕРЕМЕШАТЬ", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(
+                        "ПЕРЕМЕШАТЬ",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -826,7 +949,6 @@ fun PlaylistActionSheet(
 // LIBRARY
 // ------------------------------------------------------------
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryTab(
     playlists: List<Playlist>,

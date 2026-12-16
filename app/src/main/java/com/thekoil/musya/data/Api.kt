@@ -40,4 +40,7 @@ interface MusyaApi {
 
     @GET("v1/tracks/{id}/similar")
     suspend fun similarTracks(@Path("id") trackId: String): List<Track>
+
+    @GET("v1/tracks/search")
+    suspend fun searchTracks(@Query("q") query: String): List<Track>
 }

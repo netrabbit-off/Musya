@@ -113,11 +113,55 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingQueue: Triple<List<Track>, Int, Boolean>? = null
     private var restorePosition: Long = -1L
 
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchResults = MutableStateFlow<List<Track>>(emptyList())
+    val searchResults: StateFlow<List<Track>> = _searchResults.asStateFlow()
+
+    private val _searchLoading = MutableStateFlow(false)
+    val searchLoading: StateFlow<Boolean> = _searchLoading.asStateFlow()
+
+    private val _searchError = MutableStateFlow<String?>(null)
+    val searchError: StateFlow<String?> = _searchError.asStateFlow()
+
+    private var searchJob: kotlinx.coroutines.Job? = null
+
     init {
         restoreState()
         connectToService()
         loadPlaylists()
         startProgressTicker()
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+        searchJob?.cancel()
+
+        if (query.isBlank()) {
+            _searchResults.value = emptyList()
+            _searchError.value = null
+            _searchLoading.value = false
+            return
+        }
+
+        searchJob = viewModelScope.launch {
+            delay(300) // debounce
+            _searchLoading.value = true
+            _searchError.value = null
+            runCatching { api.searchTracks(query.trim()) }
+                .onSuccess { _searchResults.value = it }
+                .onFailure { _searchError.value = it.message ?: "Ошибка поиска" }
+            _searchLoading.value = false
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _searchQuery.value = ""
+        _searchResults.value = emptyList()
+        _searchError.value = null
+        _searchLoading.value = false
     }
 
     // ------------------------------------------------------------
