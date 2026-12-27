@@ -4,7 +4,6 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
-import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -31,23 +30,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.io.File
-import java.util.concurrent.TimeUnit
 
 class PlayerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val api = ApiClient.api
     private val prefs = app.getSharedPreferences("musya_state", Context.MODE_PRIVATE)
     private val gson = Gson()
-
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(3, TimeUnit.SECONDS)
-        .build()
-
-    private val artworkCache = HashMap<String, ByteArray>()
 
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
@@ -143,11 +131,12 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         restoreState()
         connectToService()
         loadPlaylists()
+        loadFeedback()
         startProgressTicker()
     }
 
     // ------------------------------------------------------------
-    // СОХРАНЕНИЕ / ВОССТАНОВЛЕНИЕ
+    // СОХРАНЕНИЕ / ВОССТАНОВЛЕНИЕ (без feedback)
     // ------------------------------------------------------------
 
     private fun saveState() {
@@ -159,7 +148,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         editor.putString("playlistId", _playlistId.value)
         editor.putString("playlistTitle", _playlistTitle.value)
         editor.putString("playlistTracks", gson.toJson(_playlistTracks.value))
-        editor.putString("feedback", gson.toJson(_feedback.value))
         editor.apply()
     }
 
@@ -195,14 +183,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
             _playlistTracks.value = runCatching {
                 gson.fromJson<List<Track>>(playlistJson, type)
             }.getOrNull() ?: emptyList()
-        }
-
-        val fbJson = prefs.getString("feedback", null)
-        if (fbJson != null) {
-            val fbType = object : TypeToken<Map<String, String>>() {}.type
-            _feedback.value = runCatching {
-                gson.fromJson<Map<String, String>>(fbJson, fbType)
-            }.getOrNull() ?: emptyMap()
         }
 
         restorePosition = prefs.getLong("positionMs", 0L)
@@ -310,6 +290,13 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
                     _error.value = it.message ?: "Ошибка загрузки"
                     _loading.value = false
                 }
+        }
+    }
+
+    fun loadFeedback() {
+        viewModelScope.launch {
+            runCatching { api.feedbackAll() }
+                .onSuccess { _feedback.value = it }
         }
     }
 
@@ -727,7 +714,6 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
         val updated = _feedback.value.toMutableMap()
         if (newValue == "none") updated.remove(trackId) else updated[trackId] = newValue
         _feedback.value = updated
-        saveState()
 
         viewModelScope.launch {
             runCatching { api.feedback(trackId, FeedbackRequest(newValue)) }
@@ -788,67 +774,19 @@ class PlayerViewModel(app: Application) : AndroidViewModel(app) {
     fun openFullPlayer() { _showFullPlayer.value = true }
     fun closeFullPlayer() { _showFullPlayer.value = false }
 
-    // ------------------------------------------------------------
-    // ОБЛОЖКИ ЧЕРЕЗ content:// (FileProvider)
-    // ------------------------------------------------------------
-
-    private fun loadArtworkBytes(url: String?): ByteArray? {
-        if (url.isNullOrBlank()) return null
-        artworkCache[url]?.let { return it }
-        return runCatching {
-            val request = Request.Builder().url(url).build()
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                val bytes = response.body?.bytes() ?: return null
-                artworkCache[url] = bytes
-                bytes
-            }
-        }.getOrNull()
-    }
-
-    private fun artworkContentUri(trackId: String, bytes: ByteArray): Uri? {
-        return runCatching {
-            val dir = File(getApplication<Application>().cacheDir, "artwork")
-            if (!dir.exists()) dir.mkdirs()
-            val file = File(dir, "$trackId.img")
-            if (!file.exists() || file.length() != bytes.size.toLong()) {
-                file.writeBytes(bytes)
-            }
-            FileProvider.getUriForFile(
-                getApplication(),
-                "${getApplication<Application>().packageName}.fileprovider",
-                file
-            )
-        }.getOrNull()
-    }
-
-    private fun Track.toMediaItem(): MediaItem {
-        val artBytes = loadArtworkBytes(artworkUrl)
-        val contentUri = if (artBytes != null) artworkContentUri(id, artBytes) else null
-        val fallbackUri = artworkUrl?.let { Uri.parse(it) }
-
-        val metadata = MediaMetadata.Builder()
-            .setTitle(title)
-            .setArtist(artist)
-            .setAlbumTitle(album)
-            .apply {
-                if (contentUri != null) {
-                    setArtworkUri(contentUri)
-                } else if (fallbackUri != null) {
-                    setArtworkUri(fallbackUri)
-                }
-                if (artBytes != null) {
-                    setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                }
-            }
-            .build()
-
-        return MediaItem.Builder()
+    private fun Track.toMediaItem(): MediaItem =
+        MediaItem.Builder()
             .setMediaId(id)
             .setUri(streamUrl)
-            .setMediaMetadata(metadata)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setArtworkUri(artworkUrl?.let { Uri.parse(it) })
+                    .build()
+            )
             .build()
-    }
 
     override fun onCleared() {
         progressJob?.cancel()

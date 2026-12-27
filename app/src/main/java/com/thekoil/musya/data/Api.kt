@@ -43,4 +43,7 @@ interface MusyaApi {
 
     @GET("v1/tracks/search")
     suspend fun searchTracks(@Query("q") query: String): List<Track>
+
+    @GET("v1/me/feedback")
+    suspend fun feedbackAll(): Map<String, String>
 }
